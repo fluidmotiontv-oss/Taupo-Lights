@@ -1,0 +1,6 @@
+{
+  "name": "Taupo: The Star Maker & Planetary Spectrum Observatory",
+  "description": "Interactive 3D cosmic observatory exploring how Taupo births stars from collapsing nebulae and decodes planetary elemental compositions through returning bent light spectra.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
