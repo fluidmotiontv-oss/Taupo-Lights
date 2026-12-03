@@ -2,7 +2,7 @@ export type CosmicStageId = 'nebula' | 'ignition' | 'accretion' | 'spectra';
 
 export type CameraPresetId = 'overview' | 'core' | 'refraction';
 
-export type ViewMode = 'orbital' | 'terrestrial' | 'hermetic';
+export type ViewMode = 'orbital' | 'terrestrial' | 'hermetic' | 'cycles';
 
 export interface CosmicStage {
   id: CosmicStageId;
@@ -409,3 +409,113 @@ export function computeStellarMetrics(birthProgress: number): StellarMetrics {
     epochMyr,
   };
 }
+
+export interface LunarPhaseInfo {
+  phaseName: string;
+  illuminationPct: number;
+  elongationDeg: number;
+  lunarAgeDays: number;
+  glyph: string;
+  description: string;
+}
+
+export const LUNAR_PHASE_PRESETS = [
+  { label: 'New Moon', day: 0, glyph: '🌑' },
+  { label: 'Waxing Crescent', day: 3.7, glyph: '🌒' },
+  { label: 'First Quarter', day: 7.38, glyph: '🌓' },
+  { label: 'Waxing Gibbous', day: 11.07, glyph: '🌔' },
+  { label: 'Full Moon', day: 14.76, glyph: '🌕' },
+  { label: 'Waning Gibbous', day: 18.45, glyph: '🌖' },
+  { label: 'Last Quarter', day: 22.14, glyph: '🌗' },
+  { label: 'Waning Crescent', day: 25.84, glyph: '🌘' },
+];
+
+export const SOLAR_TIME_PRESETS = [
+  { label: 'Dawn', hour: 6.0, icon: '🌅' },
+  { label: 'Noon', hour: 12.0, icon: '☀️' },
+  { label: 'Dusk', hour: 18.0, icon: '🌇' },
+  { label: 'Midnight', hour: 0.0, icon: '🌌' },
+];
+
+export function getLunarPhaseInfo(lunarDay: number): LunarPhaseInfo {
+  const synodicMonth = 29.530588;
+  const day = ((lunarDay % synodicMonth) + synodicMonth) % synodicMonth;
+  const elongationDeg = (day / synodicMonth) * 360;
+  // Illumination: 0% at New Moon (0°), 50% at Quarter (90°/270°), 100% at Full (180°)
+  const illuminationPct = Math.round(0.5 * (1 - Math.cos((elongationDeg * Math.PI) / 180)) * 100);
+
+  let phaseName = 'New Moon';
+  let glyph = '🌑';
+  let description = 'Moon directly aligned with Sun/Taupo; unilluminated face toward Earth.';
+
+  if (day >= 1.5 && day < 6.5) {
+    phaseName = 'Waxing Crescent';
+    glyph = '🌒';
+    description = 'Slender silver sliver visible low in western sky after sunset.';
+  } else if (day >= 6.5 && day < 8.5) {
+    phaseName = 'First Quarter';
+    glyph = '🌓';
+    description = 'Moon stands at 90° quadrature; eastern half directly illuminated.';
+  } else if (day >= 8.5 && day < 13.5) {
+    phaseName = 'Waxing Gibbous';
+    glyph = '🌔';
+    description = 'Sunlit portion swells beyond half, rising in late afternoon.';
+  } else if (day >= 13.5 && day < 16.0) {
+    phaseName = 'Full Moon';
+    glyph = '🌕';
+    description = 'Opposite Sun in the sky (180°); rising in the East as Sun sets in West.';
+  } else if (day >= 16.0 && day < 21.0) {
+    phaseName = 'Waning Gibbous';
+    glyph = '🌖';
+    description = 'Moon begins waning, rising late into the evening.';
+  } else if (day >= 21.0 && day < 23.5) {
+    phaseName = 'Last Quarter';
+    glyph = '🌗';
+    description = '90° western quadrature; illuminates pre-dawn morning sky.';
+  } else if (day >= 23.5 && day < 28.0) {
+    phaseName = 'Waning Crescent';
+    glyph = '🌘';
+    description = 'Slender crescent preceding sunrise in the eastern dawn.';
+  }
+
+  return {
+    phaseName,
+    illuminationPct,
+    elongationDeg: Math.round(elongationDeg),
+    lunarAgeDays: Number(day.toFixed(1)),
+    glyph,
+    description,
+  };
+}
+
+/**
+ * Calculates current real-world solar time (0..24h) and astronomical lunar age (0..29.53d)
+ * using mean synodic month reference from epoch 2024-01-11 11:57:00 UTC.
+ */
+export function getLiveSolarAndLunarTime(date = new Date()): {
+  solarHour: number;
+  lunarDay: number;
+  formattedClock: string;
+} {
+  const hours = date.getHours();
+  const minutes = date.getMinutes();
+  const seconds = date.getSeconds();
+  const solarHour = hours + minutes / 60 + seconds / 3600;
+
+  // Reference New Moon: Jan 11, 2024, 11:57 UTC
+  const refEpochMs = Date.UTC(2024, 0, 11, 11, 57, 0);
+  const synodicMonthDays = 29.530588853;
+  const diffDays = (date.getTime() - refEpochMs) / (1000 * 60 * 60 * 24);
+  const lunarDay = ((diffDays % synodicMonthDays) + synodicMonthDays) % synodicMonthDays;
+
+  const formattedClock = `${hours.toString().padStart(2, '0')}:${minutes
+    .toString()
+    .padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+
+  return {
+    solarHour,
+    lunarDay,
+    formattedClock,
+  };
+}
+

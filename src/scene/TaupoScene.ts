@@ -31,6 +31,11 @@ export interface SceneParams {
   paused: boolean;
   cameraPreset: CameraPresetId;
   viewMode: ViewMode;
+  inverseColorPhysics: boolean;
+  solarHour: number; // 0..24
+  lunarDay: number; // 0..29.53
+  earthVantage: 'cosmic' | 'ground';
+  isLiveTime?: boolean;
 }
 
 export interface TaupoSceneCallbacks {
@@ -38,6 +43,7 @@ export interface TaupoSceneCallbacks {
   onHoverPlanet: (planetId: string | null) => void;
   onContextLost: () => void;
   onContextRestored: () => void;
+  onCyclesUpdate?: (solarHour: number, lunarDay: number) => void;
 }
 
 interface PlanetRig {
@@ -119,8 +125,21 @@ export class TaupoSceneController {
   // Hermetic Geocentric Group (Earth center, Sun/Moon reflections, planet rainbow, stars)
   private hermeticGroup = new THREE.Group();
   private centralEarthMesh!: THREE.Mesh;
+  private earthAtmosphere!: THREE.Mesh;
+  private sunRig = new THREE.Group();
   private sunReflectionMesh!: THREE.Mesh;
+  private sunGlowMesh!: THREE.Mesh;
+  private sunPointLight!: THREE.PointLight;
+  private moonRig = new THREE.Group();
   private moonReflectionMesh!: THREE.Mesh;
+  private sunBeamLine!: THREE.Line;
+  private moonBeamLine!: THREE.Line;
+  private skyDomeMesh!: THREE.Mesh;
+  private skyDomeMat!: THREE.MeshBasicMaterial;
+  private observerHorizonRing!: THREE.Mesh;
+  private eclipticTorus!: THREE.Mesh;
+  private lunarOrbitTorus!: THREE.Mesh;
+  private rainbowRingsGroup = new THREE.Group();
 
   // Nebula collapse particle cloud
   private nebulaPoints!: THREE.Points;
@@ -150,6 +169,7 @@ export class TaupoSceneController {
   private lastSelectedPlanet: string;
   private lastHoverRaycast = 0;
   private pointerDownPos = { x: 0, y: 0 };
+  private lastCyclesCallback = 0;
 
   constructor(
     container: HTMLElement,
@@ -455,6 +475,71 @@ export class TaupoSceneController {
     this.scene.add(this.mountainGroup);
   }
 
+  private createHorizonCompassTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 512, 512);
+
+    ctx.fillStyle = 'rgba(10, 15, 29, 0.72)';
+    ctx.beginPath();
+    ctx.arc(256, 256, 240, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(256, 256, 230, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.3)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(256, 256, 175, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let deg = 0; deg < 360; deg += 10) {
+      const rad = (deg * Math.PI) / 180;
+      const isCardinal = deg % 90 === 0;
+      const isMajor = deg % 30 === 0;
+      const r1 = isCardinal ? 155 : isMajor ? 185 : 208;
+      const r2 = 230;
+
+      ctx.beginPath();
+      ctx.moveTo(256 + Math.cos(rad) * r1, 256 + Math.sin(rad) * r1);
+      ctx.lineTo(256 + Math.cos(rad) * r2, 256 + Math.sin(rad) * r2);
+      ctx.strokeStyle = isCardinal
+        ? '#f59e0b'
+        : isMajor
+        ? 'rgba(56, 189, 248, 0.7)'
+        : 'rgba(100, 116, 139, 0.45)';
+      ctx.lineWidth = isCardinal ? 3.5 : isMajor ? 2 : 1;
+      ctx.stroke();
+    }
+
+    ctx.font = 'bold 26px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('EAST', 256 + 120, 256);
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillText('WEST', 256 - 120, 256);
+
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText('NORTH', 256, 256 - 120);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('SOUTH', 256, 256 + 120);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+    return tex;
+  }
+
   private buildHermeticGeocentric(): void {
     const maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
@@ -476,92 +561,146 @@ export class TaupoSceneController {
     this.centralEarthMesh = new THREE.Mesh(earthGeo, earthMat);
     this.hermeticGroup.add(this.centralEarthMesh);
 
-    const earthAtmoGeo = new THREE.SphereGeometry(2.32, 32, 32);
+    const earthAtmoGeo = new THREE.SphereGeometry(2.28, 32, 32);
     const earthAtmoMat = new THREE.MeshBasicMaterial({
       color: '#38bdf8',
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
       side: THREE.BackSide,
     });
-    const earthAtmo = new THREE.Mesh(earthAtmoGeo, earthAtmoMat);
-    this.hermeticGroup.add(earthAtmo);
+    this.earthAtmosphere = new THREE.Mesh(earthAtmoGeo, earthAtmoMat);
+    this.hermeticGroup.add(this.earthAtmosphere);
 
-    // 2. Sun Reflection (Golden Luminous Orb on Left) & Moon Reflection (Silver Luminous Orb on Right)
-    const sunGeo = new THREE.SphereGeometry(1.2, 32, 32);
-    const sunMat = new THREE.MeshBasicMaterial({ color: '#fbbf24' });
+    // 2. Observer platform & Horizon on Earth's surface
+    const horizonGeo = new THREE.RingGeometry(0.8, 3.0, 48);
+    const horizonTex = this.createHorizonCompassTexture();
+    const horizonMat = new THREE.MeshBasicMaterial({
+      map: horizonTex,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.observerHorizonRing = new THREE.Mesh(horizonGeo, horizonMat);
+    this.observerHorizonRing.rotation.x = -Math.PI / 2;
+    this.observerHorizonRing.position.set(0, 2.01, 0);
+    this.hermeticGroup.add(this.observerHorizonRing);
+
+    // Dynamic Sky Dome over observer
+    const skyDomeGeo = new THREE.SphereGeometry(18, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5);
+    this.skyDomeMat = new THREE.MeshBasicMaterial({
+      color: '#0284c7',
+      transparent: true,
+      opacity: 0.25,
+      side: THREE.BackSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.skyDomeMesh = new THREE.Mesh(skyDomeGeo, this.skyDomeMat);
+    this.hermeticGroup.add(this.skyDomeMesh);
+
+    // 3. Ecliptic & Lunar Orbit Path Rings
+    const eclipticGeo = new THREE.TorusGeometry(11.8, 0.035, 12, 128);
+    const eclipticMat = new THREE.MeshBasicMaterial({
+      color: '#eab308',
+      transparent: true,
+      opacity: 0.45,
+    });
+    this.eclipticTorus = new THREE.Mesh(eclipticGeo, eclipticMat);
+    this.eclipticTorus.rotation.x = Math.PI / 2 - 0.409;
+    this.hermeticGroup.add(this.eclipticTorus);
+
+    const lunarOrbitGeo = new THREE.TorusGeometry(8.6, 0.03, 12, 128);
+    const lunarOrbitMat = new THREE.MeshBasicMaterial({
+      color: '#94a3b8',
+      transparent: true,
+      opacity: 0.45,
+    });
+    this.lunarOrbitTorus = new THREE.Mesh(lunarOrbitGeo, lunarOrbitMat);
+    this.lunarOrbitTorus.rotation.x = Math.PI / 2 - 0.498;
+    this.hermeticGroup.add(this.lunarOrbitTorus);
+
+    // 4. Sun Rig (Golden Luminous Orb & Sun Point Light illuminating Earth & Moon)
+    const sunGeo = new THREE.SphereGeometry(1.25, 32, 32);
+    const sunMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
     this.sunReflectionMesh = new THREE.Mesh(sunGeo, sunMat);
-    this.sunReflectionMesh.position.set(-9.5, 0, 0);
-    this.hermeticGroup.add(this.sunReflectionMesh);
 
-    const sunGlowGeo = new THREE.SphereGeometry(1.9, 24, 24);
+    const sunGlowGeo = new THREE.SphereGeometry(1.95, 24, 24);
     const sunGlowMat = new THREE.MeshBasicMaterial({
       color: '#f59e0b',
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.4,
       blending: THREE.AdditiveBlending,
       side: THREE.BackSide,
     });
-    const sunGlow = new THREE.Mesh(sunGlowGeo, sunGlowMat);
-    sunGlow.position.set(-9.5, 0, 0);
-    this.hermeticGroup.add(sunGlow);
+    this.sunGlowMesh = new THREE.Mesh(sunGlowGeo, sunGlowMat);
 
-    const moonGeo = new THREE.SphereGeometry(0.95, 32, 32);
+    this.sunPointLight = new THREE.PointLight('#fef08a', 45, 60, 1.2);
+    this.sunRig.add(this.sunReflectionMesh, this.sunGlowMesh, this.sunPointLight);
+    this.hermeticGroup.add(this.sunRig);
+
+    // 5. Moon Rig (Illuminated by Sun's Light -> displays true 3D phase)
+    const moonGeo = new THREE.SphereGeometry(0.85, 32, 32);
     const moonMat = new THREE.MeshStandardMaterial({
-      color: '#cbd5e1',
-      roughness: 0.6,
-      metalness: 0.2,
-      emissive: new THREE.Color('#94a3b8'),
-      emissiveIntensity: 0.45,
+      color: '#f1f5f9',
+      roughness: 0.85,
+      metalness: 0.05,
     });
     this.moonReflectionMesh = new THREE.Mesh(moonGeo, moonMat);
-    this.moonReflectionMesh.position.set(9.5, 0, 0);
-    this.hermeticGroup.add(this.moonReflectionMesh);
+    this.moonRig.add(this.moonReflectionMesh);
+    this.hermeticGroup.add(this.moonRig);
 
-    // Reflection beams connecting Sun and Moon to central Earth
-    const lineMat = new THREE.LineBasicMaterial({
+    // 6. Reflection Beams connecting Sun & Moon to Earth
+    const sunLineMat = new THREE.LineBasicMaterial({
       color: '#fde68a',
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.55,
       blending: THREE.AdditiveBlending,
     });
     const sunLineGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-9.5, 0, 0),
+      new THREE.Vector3(-11.8, 0, 0),
       new THREE.Vector3(0, 0, 0),
     ]);
-    const sunBeamLine = new THREE.Line(sunLineGeo, lineMat);
-    this.hermeticGroup.add(sunBeamLine);
+    this.sunBeamLine = new THREE.Line(sunLineGeo, sunLineMat);
+    this.hermeticGroup.add(this.sunBeamLine);
 
     const moonLineMat = new THREE.LineBasicMaterial({
-      color: '#38bdf8',
+      color: '#93c5fd',
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.55,
       blending: THREE.AdditiveBlending,
     });
     const moonLineGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(8.6, 0, 0),
       new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(9.5, 0, 0),
     ]);
-    const moonBeamLine = new THREE.Line(moonLineGeo, moonLineMat);
-    this.hermeticGroup.add(moonBeamLine);
+    this.moonBeamLine = new THREE.Line(moonLineGeo, moonLineMat);
+    this.hermeticGroup.add(this.moonBeamLine);
 
-    // 3. Planet Rainbow Rings (Concentric spectrum rings representing all 5 worlds in the hermetic order)
+    // 7. Planet Rainbow Rings (Concentric spectrum spheres)
     const rainbowColors = ['#b45309', '#ef4444', '#0284c7', '#fcd34d', '#0d9488'];
     rainbowColors.forEach((col, idx) => {
-      const rInner = 3.6 + idx * 1.35;
-      const rOuter = rInner + 0.95;
+      const rInner = 3.8 + idx * 1.35;
+      const rOuter = rInner + 0.85;
       const ringGeo = new THREE.RingGeometry(rInner, rOuter, 64);
       const ringMat = new THREE.MeshBasicMaterial({
         color: col,
         side: THREE.DoubleSide,
         transparent: true,
-        opacity: 0.48,
+        opacity: 0.38,
         blending: THREE.AdditiveBlending,
       });
       const ringMesh = new THREE.Mesh(ringGeo, ringMat);
       ringMesh.rotation.x = Math.PI / 2;
-      this.hermeticGroup.add(ringMesh);
+      this.rainbowRingsGroup.add(ringMesh);
+
+      const beadGeo = new THREE.SphereGeometry(0.24 + idx * 0.05, 16, 16);
+      const beadMat = new THREE.MeshBasicMaterial({ color: col });
+      const bead = new THREE.Mesh(beadGeo, beadMat);
+      const angle = (idx * Math.PI * 2) / 5;
+      bead.position.set(Math.cos(angle) * (rInner + 0.42), 0, Math.sin(angle) * (rInner + 0.42));
+      this.rainbowRingsGroup.add(bead);
     });
+    this.hermeticGroup.add(this.rainbowRingsGroup);
 
     this.hermeticGroup.visible = false;
     this.scene.add(this.hermeticGroup);
@@ -781,7 +920,7 @@ export class TaupoSceneController {
   private rebuildLightBendingArcs(): void {
     const planet =
       PLANETS.find((p) => p.id === this.params.selectedPlanetId) ?? PLANETS[2];
-    const key = `${planet.id}_${this.params.bendStrength.toFixed(2)}_${this.params.dispersion.toFixed(2)}`;
+    const key = `${planet.id}_${this.params.bendStrength.toFixed(2)}_${this.params.dispersion.toFixed(2)}_${this.params.inverseColorPhysics}`;
     if (key === this.lastBeamKey) return;
     this.lastBeamKey = key;
 
@@ -831,7 +970,12 @@ export class TaupoSceneController {
         new THREE.Vector3(3.55, verticalFan * 0.16, -0.18 - spreadSign * 0.22 * disp),
       ]);
 
-      const [r, g, b] = wavelengthToRgb(wl);
+      let [r, g, b] = wavelengthToRgb(wl);
+      if (this.params.inverseColorPhysics) {
+        r = 255 - r;
+        g = 255 - g;
+        b = 255 - b;
+      }
       const color = new THREE.Color(r / 255, g / 255, b / 255);
 
       const mat = new THREE.ShaderMaterial({
@@ -885,21 +1029,32 @@ export class TaupoSceneController {
     const prevPreset = this.params.cameraPreset;
     const prevPlanet = this.params.selectedPlanetId;
     const prevMode = this.params.viewMode;
+    const prevVantage = this.params.earthVantage;
     Object.assign(this.params, next);
 
     if (
       this.params.cameraPreset !== prevPreset ||
       this.params.viewMode !== prevMode ||
+      this.params.earthVantage !== prevVantage ||
       (this.params.cameraPreset === 'refraction' &&
         this.params.selectedPlanetId !== prevPlanet)
     ) {
       this.cameraTransitionActive = true;
       this.lastPreset = this.params.cameraPreset;
       this.lastSelectedPlanet = this.params.selectedPlanetId;
+
+      if (this.params.earthVantage === 'ground') {
+        this.controls.minDistance = 0.2;
+        this.controls.maxDistance = 35;
+      } else {
+        this.controls.minDistance = 4;
+        this.controls.maxDistance = 68;
+      }
     }
 
     const isTerrestrial = this.params.viewMode === 'terrestrial';
-    const isHermetic = this.params.viewMode === 'hermetic';
+    const isHermetic =
+      this.params.viewMode === 'hermetic' || this.params.viewMode === 'cycles';
     this.mountainGroup.visible = isTerrestrial;
     this.hermeticGroup.visible = isHermetic;
     this.taupoGroup.visible = !isHermetic;
@@ -930,12 +1085,71 @@ export class TaupoSceneController {
       this.elapsed += dt;
     }
 
-    const isHermetic = this.params.viewMode === 'hermetic';
+    const isHermetic =
+      this.params.viewMode === 'hermetic' || this.params.viewMode === 'cycles';
     if (isHermetic) {
-      if (!this.params.paused) {
-        this.hermeticGroup.rotation.y += dt * 0.18;
+      if (!this.params.paused && !this.params.isLiveTime) {
+        const speed = this.params.orbitalSpeed > 0 ? this.params.orbitalSpeed : 0.85;
+        this.params.solarHour = (this.params.solarHour + dt * 0.75 * speed) % 24;
+        this.params.lunarDay =
+          (this.params.lunarDay + (dt * 0.75 * speed) / 29.530588 * 3.5) % 29.530588;
+
+        const now = performance.now();
+        if (now - this.lastCyclesCallback > 80 && this.callbacks.onCyclesUpdate) {
+          this.lastCyclesCallback = now;
+          this.callbacks.onCyclesUpdate(this.params.solarHour, this.params.lunarDay);
+        }
       }
-      this.centralEarthMesh.rotation.y += dt * (this.params.paused ? 0 : 0.25);
+
+      this.centralEarthMesh.rotation.y += dt * (this.params.paused ? 0 : 0.12);
+
+      const sunAngle = (this.params.solarHour / 24) * Math.PI * 2 - Math.PI / 2;
+      const sunR = 11.8;
+      const sunX = sunR * Math.cos(sunAngle);
+      const sunY = sunR * Math.sin(sunAngle) * Math.cos(0.409);
+      const sunZ = sunR * Math.sin(sunAngle) * Math.sin(0.409);
+      this.sunRig.position.set(sunX, sunY, sunZ);
+      this.sunPointLight.position.set(0, 0, 0);
+
+      const synodicFrac =
+        (((this.params.lunarDay % 29.530588) + 29.530588) % 29.530588) / 29.530588;
+      const moonAngle = sunAngle - synodicFrac * Math.PI * 2;
+      const moonTilt = 0.409 + Math.sin(moonAngle) * 0.0897;
+      const moonR = 8.6;
+      const moonX = moonR * Math.cos(moonAngle);
+      const moonY = moonR * Math.sin(moonAngle) * Math.cos(moonTilt);
+      const moonZ = moonR * Math.sin(moonAngle) * Math.sin(moonTilt);
+      this.moonRig.position.set(moonX, moonY, moonZ);
+      this.moonReflectionMesh.rotation.y = moonAngle + Math.PI / 2;
+
+      const sunPosAttr = this.sunBeamLine.geometry.attributes.position as THREE.BufferAttribute;
+      sunPosAttr.setXYZ(0, sunX, sunY, sunZ);
+      sunPosAttr.setXYZ(1, 0, 0, 0);
+      sunPosAttr.needsUpdate = true;
+
+      const moonPosAttr = this.moonBeamLine.geometry.attributes.position as THREE.BufferAttribute;
+      moonPosAttr.setXYZ(0, moonX, moonY, moonZ);
+      moonPosAttr.setXYZ(1, 0, 0, 0);
+      moonPosAttr.needsUpdate = true;
+
+      const solarElevation = sunY / sunR;
+      if (solarElevation > 0.12) {
+        this.skyDomeMat.color.set('#0284c7');
+        this.skyDomeMat.opacity = 0.32;
+        this.scene.fog?.color.set('#071328');
+      } else if (solarElevation >= -0.12) {
+        const t = (solarElevation + 0.12) / 0.24;
+        const twilightColor = new THREE.Color('#f97316').lerp(new THREE.Color('#0284c7'), t);
+        this.skyDomeMat.color.copy(twilightColor);
+        this.skyDomeMat.opacity = 0.44;
+        this.scene.fog?.color.set('#1a0f1c');
+      } else {
+        this.skyDomeMat.color.set('#030712');
+        this.skyDomeMat.opacity = 0.12;
+        this.scene.fog?.color.set('#05070e');
+      }
+
+      this.rainbowRingsGroup.rotation.y = this.elapsed * 0.1;
     }
 
     const p = Math.max(0, Math.min(1, this.params.birthProgress));
@@ -1075,8 +1289,17 @@ export class TaupoSceneController {
     if (this.cameraTransitionActive && selectedRig) {
       const preset = this.params.cameraPreset;
       if (isHermetic) {
-        _camTargetPos.set(0, 7.5, 17.5);
-        _camTargetLook.set(0, 0, 0);
+        if (this.params.earthVantage === 'ground') {
+          _camTargetPos.set(0, 2.12, 0.35);
+          const sunAngle = (this.params.solarHour / 24) * Math.PI * 2 - Math.PI / 2;
+          const sunX = 11.8 * Math.cos(sunAngle);
+          const sunY = 11.8 * Math.sin(sunAngle) * Math.cos(0.409);
+          const sunZ = 11.8 * Math.sin(sunAngle) * Math.sin(0.409);
+          _camTargetLook.set(sunX * 0.35, Math.max(3.6, sunY * 0.5 + 2.8), sunZ * 0.35);
+        } else {
+          _camTargetPos.set(0, 9.5, 23.5);
+          _camTargetLook.set(0, 0, 0);
+        }
       } else if (isTerrestrial) {
         _camTargetPos.set(0, -3.2, 5.8);
         _camTargetLook.set(0, 10, -22);

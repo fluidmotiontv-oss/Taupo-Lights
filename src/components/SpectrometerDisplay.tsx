@@ -14,6 +14,7 @@ interface SpectrometerDisplayProps {
   highlightedWavelengthNm: number | null;
   onHighlightWavelength: (wl: number | null) => void;
   paused: boolean;
+  inverseColorPhysics: boolean;
 }
 
 const MIN_WL = 380;
@@ -28,6 +29,7 @@ export const SpectrometerDisplay: React.FC<SpectrometerDisplayProps> = ({
   highlightedWavelengthNm,
   onHighlightWavelength,
   paused,
+  inverseColorPhysics,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -96,7 +98,12 @@ export const SpectrometerDisplay: React.FC<SpectrometerDisplayProps> = ({
         const normX = x / width;
         // Subtle dispersion zoom shift around 565nm center
         const wl = MIN_WL + normX * (MAX_WL - MIN_WL);
-        const [r, g, b] = wavelengthToRgb(wl);
+        let [r, g, b] = wavelengthToRgb(wl);
+        if (inverseColorPhysics) {
+          r = 255 - r;
+          g = 255 - g;
+          b = 255 - b;
+        }
 
         // Shimmering interference ripple across the returning bent wavefront
         const shimmerA = Math.sin(normX * 28.0 - t * 2.6 + bendStrength * 2.0);

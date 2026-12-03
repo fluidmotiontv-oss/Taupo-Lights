@@ -10,9 +10,13 @@ import {
   COSMIC_STAGES,
   CameraPresetId,
   CosmicStageId,
+  LUNAR_PHASE_PRESETS,
   PLANETS,
+  SOLAR_TIME_PRESETS,
   ViewMode,
   computeStellarMetrics,
+  getLiveSolarAndLunarTime,
+  getLunarPhaseInfo,
   getStageForProgress,
   wavelengthToHex,
 } from './data/cosmos';
@@ -21,7 +25,7 @@ import { SpectrometerDisplay } from './components/SpectrometerDisplay';
 import { CanvasFallback } from './components/CanvasFallback';
 import { FieldGuideDrawer } from './components/FieldGuideDrawer';
 
-type DockTab = 'spectrum' | 'birth' | 'optics';
+type DockTab = 'spectrum' | 'birth' | 'optics' | 'cycles';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
@@ -38,6 +42,11 @@ export default function App() {
   const [paused, setPaused] = useState<boolean>(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPresetId>('overview');
   const [viewMode, setViewMode] = useState<ViewMode>('terrestrial');
+  const [inverseColorPhysics, setInverseColorPhysics] = useState<boolean>(false);
+  const [solarHour, setSolarHour] = useState<number>(12.0);
+  const [lunarDay, setLunarDay] = useState<number>(14.76);
+  const [earthVantage, setEarthVantage] = useState<'cosmic' | 'ground'>('cosmic');
+  const [isLiveTime, setIsLiveTime] = useState<boolean>(false);
 
   // UI chrome state
   const [dockTab, setDockTab] = useState<DockTab>('spectrum');
@@ -61,6 +70,25 @@ export default function App() {
     () => (hoveredPlanetId ? PLANETS.find((p) => p.id === hoveredPlanetId) ?? null : null),
     [hoveredPlanetId],
   );
+  const lunarPhase = useMemo(
+    () => getLunarPhaseInfo(lunarDay),
+    [lunarDay],
+  );
+
+  // Synchronize with real-world live time and astronomical lunar phase when active
+  useEffect(() => {
+    if (!isLiveTime) return;
+
+    const syncLive = () => {
+      const live = getLiveSolarAndLunarTime();
+      setSolarHour(live.solarHour);
+      setLunarDay(live.lunarDay);
+    };
+
+    syncLive();
+    const intervalId = window.setInterval(syncLive, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isLiveTime]);
 
   // Initialize Three.js WebGL Observatory once on mount
   useEffect(() => {
@@ -84,6 +112,11 @@ export default function App() {
           paused: prefersReducedMotion ? true : paused,
           cameraPreset,
           viewMode,
+          inverseColorPhysics,
+          solarHour,
+          lunarDay,
+          earthVantage,
+          isLiveTime,
         },
         {
           onSelectPlanet: (planetId) => {
@@ -96,6 +129,12 @@ export default function App() {
           },
           onContextLost: () => setWebglLost(true),
           onContextRestored: () => setWebglLost(false),
+          onCyclesUpdate: (sHour, lDay) => {
+            if (!isLiveTime) {
+              setSolarHour(sHour);
+              setLunarDay(lDay);
+            }
+          },
         },
       );
       sceneRef.current = controller;
@@ -121,6 +160,11 @@ export default function App() {
       paused,
       cameraPreset,
       viewMode,
+      inverseColorPhysics,
+      solarHour,
+      lunarDay,
+      earthVantage,
+      isLiveTime,
     });
   }, [
     birthProgress,
@@ -132,6 +176,11 @@ export default function App() {
     paused,
     cameraPreset,
     viewMode,
+    inverseColorPhysics,
+    solarHour,
+    lunarDay,
+    earthVantage,
+    isLiveTime,
   ]);
 
   // Keyboard shortcut 'H' to toggle Zen Mode / HUD collapse
@@ -248,15 +297,51 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: 1 Primary Action + Live Time link */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           <button
             type="button"
-            onClick={() =>
-              setViewMode((m: ViewMode) =>
-                m === 'terrestrial' ? 'hermetic' : m === 'hermetic' ? 'orbital' : 'terrestrial',
-              )
-            }
+            onClick={() => {
+              setIsLiveTime((prev) => {
+                const next = !prev;
+                if (next) {
+                  if (viewMode !== 'hermetic') {
+                    setViewMode('hermetic');
+                  }
+                  setDockTab('cycles');
+                }
+                return next;
+              });
+            }}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+              isLiveTime
+                ? 'border-emerald-400/70 bg-emerald-400/20 text-emerald-200'
+                : 'border-white/12 text-slate-300 hover:text-white hover:border-white/25'
+            }`}
+            title="Link Sun and Moon cycles to live clock and current astronomical lunar phase"
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isLiveTime ? 'bg-emerald-400' : 'bg-slate-500'
+              }`}
+            />
+            <span>{isLiveTime ? 'Live Time Synced' : 'Link Live Time'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setViewMode((m: ViewMode) => {
+                if (m === 'terrestrial') {
+                  setDockTab('cycles');
+                  return 'hermetic';
+                }
+                if (m === 'hermetic') {
+                  return 'orbital';
+                }
+                return 'terrestrial';
+              });
+            }}
             className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               viewMode === 'hermetic'
                 ? 'border-amber-400/60 bg-amber-400/20 text-amber-200'
@@ -268,7 +353,7 @@ export default function App() {
             {viewMode === 'terrestrial'
               ? '⛰️ Mountaintop'
               : viewMode === 'hermetic'
-              ? '🔮 Hermetic Geocentric'
+              ? '🔮 Earth Cycles & Cosmos'
               : '🪐 Orbital Space'}
           </button>
 
@@ -298,20 +383,42 @@ export default function App() {
           <span className="text-slate-300">
             {metrics.photosphereTempK.toLocaleString()} K
           </span>
+          {isLiveTime && (
+            <>
+              <span aria-hidden="true" className="text-slate-600">
+                ·
+              </span>
+              <span className="text-emerald-300 font-semibold">
+                ● Live Time Linked
+              </span>
+            </>
+          )}
         </div>
 
         <h1 className="font-display text-2xl sm:text-3xl font-normal text-slate-100 mt-1 text-balance leading-tight">
-          {activeStage.id === 'spectra'
+          {viewMode === 'hermetic'
+            ? `${lunarPhase.glyph} ${lunarPhase.phaseName} · ${lunarPhase.illuminationPct}% Lit`
+            : activeStage.id === 'spectra'
             ? `${selectedPlanet.name} · ${selectedPlanet.classification}`
-            : viewMode === 'hermetic'
-            ? 'Earth at Center: Sun & Moon Reflections & Planet Rainbow'
             : viewMode === 'terrestrial'
             ? 'Taupo & The Volcanic Mountains'
             : 'Taupo, the Star Maker'}
         </h1>
 
         <p className="text-xs sm:text-sm text-slate-300/90 mt-1.5 max-w-md leading-relaxed">
-          {activeStage.id === 'spectra'
+          {viewMode === 'hermetic'
+            ? `${
+                isLiveTime ? '⏱️ Real-time clock & lunar ephemeris: ' : ''
+              }Sun & Moon observed from Earth (${
+                earthVantage === 'ground' ? 'Ground Observer' : 'Cosmic View'
+              }). Solar hour ${Math.floor(solarHour)
+                .toString()
+                .padStart(2, '0')}:${Math.floor((solarHour % 1) * 60)
+                .toString()
+                .padStart(2, '0')} · Lunar day ${lunarPhase.lunarAgeDays} / 29.5d. ${
+                lunarPhase.description
+              }`
+            : activeStage.id === 'spectra'
             ? selectedPlanet.spectrumNotes
             : viewMode === 'terrestrial'
             ? 'Starlight streams from Taupo high in the night sky, curving around orbiting worlds and returning across the jagged mountain peaks.'
@@ -364,9 +471,10 @@ export default function App() {
             <div className="flex items-center gap-1 bg-white/[0.04] p-1 rounded-md border border-white/8">
               {(
                 [
-                  { id: 'spectrum', label: 'Spectrum' },
-                  { id: 'birth', label: 'Star Birth' },
-                  { id: 'optics', label: 'Optics' },
+                  { id: 'cycles', label: '🌙 Cycles' },
+                  { id: 'spectrum', label: '🌈 Spectrum' },
+                  { id: 'birth', label: '⭐ Star Birth' },
+                  { id: 'optics', label: '🔬 Optics' },
                 ] as { id: DockTab; label: string }[]
               ).map((tab) => {
                 const active = dockTab === tab.id;
@@ -374,10 +482,15 @@ export default function App() {
                   <button
                     key={tab.id}
                     type="button"
-                    onClick={() => setDockTab(tab.id)}
+                    onClick={() => {
+                      setDockTab(tab.id);
+                      if (tab.id === 'cycles' && viewMode !== 'hermetic') {
+                        setViewMode('hermetic');
+                      }
+                    }}
                     className={`px-3 py-1.5 text-xs font-medium rounded-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
                       active
-                        ? 'bg-amber-400 text-slate-950'
+                        ? 'bg-amber-400 text-slate-950 font-semibold'
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
@@ -387,30 +500,57 @@ export default function App() {
               })}
             </div>
 
-            {/* Center: Planet Selector */}
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              {PLANETS.map((planet) => {
-                const isSelected = planet.id === selectedPlanet.id;
-                return (
-                  <button
-                    key={planet.id}
-                    type="button"
-                    onClick={() => handleSelectPlanet(planet.id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-amber-400 ${
-                      isSelected
-                        ? 'bg-white/[0.1] border-amber-400/60 text-white'
-                        : 'bg-transparent border-white/10 text-slate-400 hover:text-slate-100 hover:border-white/25'
-                    }`}
-                  >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: planet.atmosphereColor }}
-                    />
-                    <span>{planet.name}</span>
-                  </button>
-                );
-              })}
-            </div>
+            {/* Center: Vantage Toggle or Planet Selector */}
+            {dockTab === 'cycles' ? (
+              <div className="flex items-center gap-1 bg-white/[0.04] p-1 rounded-md border border-white/8">
+                <button
+                  type="button"
+                  onClick={() => setEarthVantage('cosmic')}
+                  className={`px-3 py-1 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    earthVantage === 'cosmic'
+                      ? 'bg-sky-400/20 text-sky-200 border border-sky-400/40'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  🌍 Cosmic View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEarthVantage('ground')}
+                  className={`px-3 py-1 text-xs font-medium rounded-xs transition-colors cursor-pointer ${
+                    earthVantage === 'ground'
+                      ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                      : 'text-slate-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  🔭 Ground Observer
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                {PLANETS.map((planet) => {
+                  const isSelected = planet.id === selectedPlanet.id;
+                  return (
+                    <button
+                      key={planet.id}
+                      type="button"
+                      onClick={() => handleSelectPlanet(planet.id)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                        isSelected
+                          ? 'bg-white/[0.1] border-amber-400/60 text-white'
+                          : 'bg-transparent border-white/10 text-slate-400 hover:text-slate-100 hover:border-white/25'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: planet.atmosphereColor }}
+                      />
+                      <span>{planet.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Right: Camera Presets & Play/Pause */}
             <div className="flex items-center gap-1.5 shrink-0">
@@ -458,6 +598,273 @@ export default function App() {
 
           {/* Dock Tab Body */}
           <div className="p-4">
+            {dockTab === 'cycles' && (
+              <div className="space-y-4">
+                {/* Live Astronomical Time Sync Banner & Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-3 p-2.5 rounded-lg border border-white/10 bg-white/[0.03]">
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsLiveTime((v) => !v);
+                      }}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-amber-400 ${
+                        isLiveTime
+                          ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
+                          : 'border-white/15 bg-white/5 text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          isLiveTime ? 'bg-emerald-400' : 'bg-slate-500'
+                        }`}
+                      />
+                      <span>
+                        {isLiveTime ? 'Live Time Active' : 'Link to Live Time'}
+                      </span>
+                    </button>
+
+                    <div className="text-xs text-slate-300 hidden sm:block">
+                      {isLiveTime ? (
+                        <span>
+                          Locked to current local time and real-world lunar synodic phase
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">
+                          Click to link simulation to actual local solar time and current moon phase
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 text-xs font-mono-tabular">
+                    <span className="text-slate-400">Live Clock:</span>
+                    <span className="text-emerald-300 font-semibold">
+                      {getLiveSolarAndLunarTime().formattedClock}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-slate-300">
+                      Day {getLiveSolarAndLunarTime().lunarDay.toFixed(1)} Moon
+                    </span>
+                  </div>
+                </div>
+
+                {/* 1. Solar Diurnal Orbit and Elevation */}
+                <div className="space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-100">
+                        ☀️ Solar Diurnal Orbit (Day & Night)
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        · 24-Hour Cycle along 23.4° Ecliptic
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs font-mono-tabular">
+                      <span className="text-amber-300 font-medium">
+                        {Math.floor(solarHour).toString().padStart(2, '0')}:
+                        {Math.floor((solarHour % 1) * 60)
+                          .toString()
+                          .padStart(2, '0')}{' '}
+                        Solar Time
+                      </span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-slate-300">
+                        Alt{' '}
+                        {Math.round(
+                          Math.asin(
+                            Math.sin(
+                              (solarHour / 24) * Math.PI * 2 - Math.PI / 2,
+                            ) * Math.cos(0.409),
+                          ) *
+                            (180 / Math.PI),
+                        )}
+                        °
+                      </span>
+                    </div>
+                  </div>
+
+                  <input
+                    type="range"
+                    min={0}
+                    max={24}
+                    step={0.05}
+                    value={solarHour}
+                    onChange={(e) => {
+                      setIsLiveTime(false);
+                      setSolarHour(parseFloat(e.target.value));
+                    }}
+                    aria-label="Solar diurnal hour"
+                    className="obs-slider w-full"
+                  />
+
+                  {/* Solar Quick Jump Buttons */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {SOLAR_TIME_PRESETS.map((preset) => {
+                      const isNear = !isLiveTime && Math.abs(solarHour - preset.hour) < 1.0;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setIsLiveTime(false);
+                            setSolarHour(preset.hour);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-md border text-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                            isNear
+                              ? 'border-amber-400/50 bg-amber-400/10 text-amber-200 font-medium'
+                              : 'border-white/8 text-slate-400 hover:text-slate-200 hover:border-white/20'
+                          }`}
+                        >
+                          <span>{preset.icon}</span>
+                          <span>{preset.label}</span>
+                          <span className="text-[10px] text-slate-400 font-mono-tabular">
+                            {preset.hour.toString().padStart(2, '0')}:00
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Lunar Synodic Orbit and Phase Illumination */}
+                <div className="space-y-2 pt-2 border-t border-white/10">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-100">
+                        {lunarPhase.glyph} Lunar Synodic Cycle & 3D Phase
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        · 29.53-Day Month inclined 5.1°
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs font-mono-tabular">
+                      <span className="text-sky-300 font-medium">
+                        {lunarPhase.phaseName}
+                      </span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-amber-300">
+                        {lunarPhase.illuminationPct}% Illuminated
+                      </span>
+                      <span className="text-slate-500">·</span>
+                      <span className="text-slate-400">
+                        Day {lunarPhase.lunarAgeDays.toFixed(1)} / 29.5d
+                      </span>
+                    </div>
+                  </div>
+
+                  <input
+                    type="range"
+                    min={0}
+                    max={29.530588}
+                    step={0.05}
+                    value={lunarDay}
+                    onChange={(e) => {
+                      setIsLiveTime(false);
+                      setLunarDay(parseFloat(e.target.value));
+                    }}
+                    aria-label="Lunar synodic day"
+                    className="obs-slider w-full"
+                  />
+
+                  {/* 8 Lunar Phase Quick Presets */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5">
+                    {LUNAR_PHASE_PRESETS.map((preset) => {
+                      const isNear =
+                        !isLiveTime &&
+                        (Math.abs(lunarDay - preset.day) < 1.8 ||
+                          (preset.day === 0 && Math.abs(lunarDay - 29.53) < 1.8));
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setIsLiveTime(false);
+                            setLunarDay(preset.day);
+                          }}
+                          className={`px-2 py-1.5 rounded-md border text-xs transition-colors cursor-pointer flex flex-col items-center gap-0.5 ${
+                            isNear
+                              ? 'border-sky-400/50 bg-sky-400/10 text-sky-200 font-medium'
+                              : 'border-white/8 text-slate-400 hover:text-slate-200 hover:border-white/20'
+                          }`}
+                        >
+                          <span className="text-sm">{preset.glyph}</span>
+                          <span className="text-[11px] truncate">{preset.label}</span>
+                          <span className="text-[10px] text-slate-400 font-mono-tabular">
+                            Day {preset.day}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Physical Real-time Telemetry & Reflection Optics */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-white/10">
+                  <div className="bg-white/[0.02] p-2.5 rounded-md border border-white/8">
+                    <div className="text-[11px] text-slate-400">Phase & Geometry</div>
+                    <div className="font-mono-tabular text-sm font-semibold text-slate-100 mt-0.5 flex items-center gap-1.5">
+                      <span className="text-base">{lunarPhase.glyph}</span>
+                      <span>{lunarPhase.phaseName}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1">
+                      Elongation: {lunarPhase.elongationDeg}°
+                    </div>
+                  </div>
+
+                  <div className="bg-white/[0.02] p-2.5 rounded-md border border-white/8">
+                    <div className="text-[11px] text-slate-400">Lunar Illumination</div>
+                    <div className="font-mono-tabular text-sm font-semibold text-amber-300 mt-0.5">
+                      {lunarPhase.illuminationPct}% Lit Face
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1">
+                      Reflects Sun/Taupo light
+                    </div>
+                  </div>
+
+                  <div className="bg-white/[0.02] p-2.5 rounded-md border border-white/8">
+                    <div className="text-[11px] text-slate-400">Observer Vantage</div>
+                    <div className="font-mono-tabular text-sm font-semibold text-sky-300 mt-0.5">
+                      {earthVantage === 'ground' ? '🔭 Ground Observer' : '🌍 Cosmic Overview'}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1">
+                      {earthVantage === 'ground'
+                        ? 'Looking up at sky dome'
+                        : 'Geocentric celestial orbits'}
+                    </div>
+                  </div>
+
+                  <div className="bg-white/[0.02] p-2.5 rounded-md border border-white/8">
+                    <div className="text-[11px] text-slate-400">Atmosphere / Sky</div>
+                    <div className="font-mono-tabular text-sm font-semibold text-slate-200 mt-0.5">
+                      {Math.asin(
+                        Math.sin((solarHour / 24) * Math.PI * 2 - Math.PI / 2) *
+                          Math.cos(0.409),
+                      ) > 0.08
+                        ? '☀️ Radiant Daylight'
+                        : Math.asin(
+                            Math.sin((solarHour / 24) * Math.PI * 2 - Math.PI / 2) *
+                              Math.cos(0.409),
+                          ) >= -0.08
+                        ? '🌅 Twilight Sky'
+                        : '🌌 Starry Night'}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-1">
+                      Dynamic Ray scattering
+                    </div>
+                  </div>
+                </div>
+
+                {/* Explanatory Context */}
+                <div className="text-xs text-slate-400 bg-white/[0.015] px-3 py-2 rounded-md border border-white/6 leading-relaxed">
+                  <span className="font-semibold text-slate-200">
+                    Cycles from Earth's Perspective:
+                  </span>{' '}
+                  Taupo starlight radiates from the Sun orb along the 23.4° tilted ecliptic. The Moon has no intrinsic illumination—it reflects solar starlight back toward Earth. As the Moon travels around Earth during its 29.5-day synodic journey, the angle between the Sun, Moon, and Earth dynamically creates the true 3D spherical phase illumination visible from Earth.
+                </div>
+              </div>
+            )}
+
             {dockTab === 'spectrum' && (
               <div className="space-y-3">
                 <SpectrometerDisplay
@@ -468,6 +875,7 @@ export default function App() {
                   highlightedWavelengthNm={highlightedWavelengthNm}
                   onHighlightWavelength={setHighlightedWavelengthNm}
                   paused={paused}
+                  inverseColorPhysics={inverseColorPhysics}
                 />
 
                 {/* Interactive Elemental Composition Strip */}
@@ -672,6 +1080,28 @@ export default function App() {
                       className="obs-slider w-full"
                     />
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-white/10">
+                  <div>
+                    <div className="text-xs font-medium text-slate-100">
+                      Inverse Colour Physics (Optical Negative Spectrum)
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Inverts spectral wavelengths and returning bent light to complementary colors.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInverseColorPhysics((v) => !v)}
+                    className={`px-3.5 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                      inverseColorPhysics
+                        ? 'bg-amber-400 border-amber-400 text-slate-950 font-semibold'
+                        : 'bg-white/5 border-white/12 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {inverseColorPhysics ? 'Active (Inverted)' : 'Standard Physics'}
+                  </button>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
